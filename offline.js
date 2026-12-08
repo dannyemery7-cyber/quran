@@ -76,6 +76,10 @@
   function size(bytes) {
     if (!bytes) return '';
     var mb = bytes / (1024 * 1024);
+    if (mb >= 1024) {
+      var gb = Math.round((mb / 1024) * 10) / 10;
+      return arDigits(String(gb).replace('.', '٫')) + ' ج.ب';
+    }
     if (mb >= 1) {
       var rounded = mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10;
       return arDigits(String(rounded).replace('.', '٫')) + ' م.ب';
@@ -86,7 +90,9 @@
   /* ---- worker plumbing ---- */
 
   var waiters = {};
-  var busy = {};      // key -> { done, total, bytes }
+  var busy = {};      // key -> { done, total, bytes } for what the reader asked for
+  var bulkKey = '';   // the surah the background queue is on
+  var bulkState = null;
   var autoStarted = {};
   var EST_KEY = 'adfile:offline-est.v1';
   var estimates = (function () {
@@ -110,11 +116,13 @@
   var index = { byUrl: {}, total: 0, keys: {} };
   var statsAt = 0;
   var lastRender = '';
+  var indexVersion = 0;
 
   navigator.serviceWorker.addEventListener('message', function (event) {
     var data = event.data || {};
     if (data.type === 'progress' && data.key) {
-      busy[data.key] = { done: data.done || 0, total: data.total || 0, bytes: data.bytes || 0 };
+      var slot = { done: data.done || 0, total: data.total || 0, bytes: data.bytes || 0 };
+      if (data.key === bulkKey) bulkState = slot; else busy[data.key] = slot;
       render();
       return;
     }
@@ -157,6 +165,7 @@
         if (key) keys[key] = (keys[key] || 0) + item.bytes;
       });
       index = { byUrl: byUrl, total: total, keys: keys };
+      indexVersion += 1;
       return index;
     });
   }
@@ -270,8 +279,8 @@
       if (index.byUrl[url] !== undefined) { have += 1; bytes += index.byUrl[url] || 0; }
     });
     var done = urls.length > 0 && have === urls.length;
-    var running = busy[key];
-    var signature = [key, done ? 'done' : 'open', have, bytes, running ? running.done : -1, estimates[key] || 0, index.total].join('|');
+    var running = busy[key] || (key === bulkKey ? bulkState : null);
+    var signature = [key, done ? 'done' : 'open', have, bytes, running ? running.done : -1, estimates[key] || 0, index.total, bulk.stopped, bulkKey === key, indexVersion].join('|');
     if (signature === lastRender) return;
     lastRender = signature;
 
@@ -289,6 +298,9 @@
       remove.addEventListener('click', function () {
         remove.disabled = true;
         delete busy[key];
+        bulk.skip[where.surah] = true;
+        saveBulk();
+        indexVersion += 1;
         ask({ type: 'drop', key: key, urls: urls }, 20000).then(function () {
           return refreshStats(true);
         }).then(render);
@@ -320,10 +332,17 @@
     var surahs = {};
     Object.keys(index.keys).forEach(function (stored) { surahs[stored.split(':')[1]] = true; });
     var kept = Object.keys(surahs).length;
-    if (kept > 0) {
+    var line = '';
+    if (bulk.stopped || onWifi() || kept > 0) {
+      var parts = [bulk.stopped === 'done' ? 'المصحف كامل' : arDigits(bulkDone(bulkReciter())) + ' من ١١٤ سورة'];
+      if (index.total) parts.push(size(index.total));
+      if (bulk.stopped === 'space') parts.push('المساحة لا تكفي لبقية المصحف');
+      line = 'على جهازك: ' + parts.join(' · ');
+    }
+    if (line) {
       var sum = document.createElement('span');
       sum.className = 'ad-hint ad-offline-sum';
-      sum.textContent = 'على جهازك: ' + surahsText(kept) + ' · ' + size(index.total);
+      sum.textContent = line;
       row.appendChild(sum);
     }
   }
@@ -343,6 +362,7 @@
   document.addEventListener('play', function (event) {
     var target = event.target;
     if (!target || target.tagName !== 'AUDIO') return;
+    hold(true);
     var where = context();
     if (!where) return;
     var key = where.reciter.id + ':' + where.surah;
@@ -364,6 +384,167 @@
       });
     }).then(render).catch(function () { /* quiet: playing still works */ });
   }, true);
+
+  document.addEventListener('pause', function (event) {
+    var target = event.target;
+    if (target && target.tagName === 'AUDIO') hold(false);
+  }, true);
+  document.addEventListener('ended', function (event) {
+    var target = event.target;
+    if (target && target.tagName === 'AUDIO') hold(false);
+  }, true);
+
+  /* ---- the rest of the Quran, fetched quietly in the background ---- */
+
+  var BULK_KEY = 'adfile:offline-bulk.v1';
+  var MIN_FREE = 250 * 1024 * 1024;
+  var CHUNK = 24; // files per request, so one long surah never pins the worker
+  var bulk = (function () {
+    try {
+      var stored = JSON.parse(localStorage.getItem(BULK_KEY) || 'null');
+      return stored && typeof stored === 'object' ? stored : null;
+    } catch (error) {
+      return null;
+    }
+  })() || { reciter: '', skip: {}, stopped: '' };
+  if (!bulk.skip) bulk.skip = {};
+  var bulkRunning = false;
+
+  function saveBulk() {
+    try {
+      localStorage.setItem(BULK_KEY, JSON.stringify(bulk));
+    } catch (error) {
+      // the queue still runs this visit; only the note about a stop would be lost
+    }
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function connection() {
+    return navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+  }
+
+  // Wifi only, always: without a plain report of wifi the queue does not run at all.
+  function onWifi() {
+    var link = connection();
+    if (!link) return false;
+    if (link.saveData) return false;
+    return link.type === 'wifi' || link.type === 'ethernet';
+  }
+
+  function freeSpace() {
+    if (!navigator.storage || !navigator.storage.estimate) return Promise.resolve(null);
+    return navigator.storage.estimate().then(function (estimate) {
+      if (!estimate || !estimate.quota) return null;
+      return estimate.quota - (estimate.usage || 0);
+    }).catch(function () { return null; });
+  }
+
+  function hold(on) {
+    navigator.serviceWorker.ready.then(function (registration) {
+      var worker = registration.active || navigator.serviceWorker.controller;
+      if (worker) worker.postMessage({ type: 'hold', on: on });
+    }).catch(function () { /* nothing to hold */ });
+  }
+
+  function audioPlaying() {
+    var el = document.querySelector('audio');
+    return Boolean(el && !el.paused && !el.ended);
+  }
+
+  function bulkReciter() {
+    for (var i = 0; i < RECITERS.length; i += 1) {
+      if (RECITERS[i].id === bulk.reciter) return RECITERS[i];
+    }
+    var where = context();
+    var pick = where && !bulk.reciter && !surahsKept() ? where.reciter.id : RECITERS[0].id;
+    bulk.reciter = pick;
+    saveBulk();
+    for (var j = 0; j < RECITERS.length; j += 1) {
+      if (RECITERS[j].id === pick) return RECITERS[j];
+    }
+    return RECITERS[0];
+  }
+
+  function missingFor(reciter, surah) {
+    if (bulk.skip[surah]) return [];
+    return urlsFor(reciter, surah).filter(function (url) { return index.byUrl[url] === undefined; });
+  }
+
+  function surahsKept() {
+    var seen = {};
+    var count = 0;
+    Object.keys(index.keys).forEach(function (key) {
+      var surah = key.split(':')[1];
+      if (!seen[surah]) { seen[surah] = true; count += 1; }
+    });
+    return count;
+  }
+
+  function bulkDone(reciter) {
+    var done = 0;
+    for (var surah = 1; surah <= 114; surah += 1) {
+      if (bulk.skip[surah]) { done += 1; continue; }
+      var urls = urlsFor(reciter, surah);
+      var complete = true;
+      for (var i = 0; i < urls.length; i += 1) {
+        if (index.byUrl[urls[i]] === undefined) { complete = false; break; }
+      }
+      if (complete) done += 1;
+    }
+    return done;
+  }
+
+  function markKept(urls, bytes) {
+    var per = urls.length ? Math.round(bytes / urls.length) : 0;
+    urls.forEach(function (url) {
+      if (index.byUrl[url] === undefined) {
+        index.byUrl[url] = per;
+        index.total += per;
+      }
+    });
+    indexVersion += 1;
+  }
+
+  async function runBulk() {
+    if (bulkRunning || bulk.stopped === 'space') return;
+    bulkRunning = true;
+    try {
+      await refreshStats(true);
+      while (bulk.stopped !== 'space') {
+        if (!onWifi()) { await sleep(20000); continue; }
+        if (audioPlaying() || Object.keys(busy).length > 0) { await sleep(4000); continue; }
+        var reciter = bulkReciter();
+        var surah = 0;
+        for (var s = 1; s <= 114; s += 1) {
+          if (missingFor(reciter, s).length) { surah = s; break; }
+        }
+        if (!surah) { bulk.stopped = 'done'; saveBulk(); render(); break; }
+        var free = await freeSpace();
+        if (free !== null && free < MIN_FREE) { bulk.stopped = 'space'; saveBulk(); render(); break; }
+        var chunk = missingFor(reciter, surah).slice(0, CHUNK);
+        if (!chunk.length) { await sleep(300); continue; }
+        bulkKey = reciter.id + ':' + surah;
+        bulkState = { done: 0, total: chunk.length, bytes: 0 };
+        render();
+        var result = await ask({ type: 'keep', key: bulkKey, urls: chunk }, 900000);
+        bulkKey = '';
+        bulkState = null;
+        if (!result) { await sleep(15000); continue; }
+        if (result.outOfSpace) { bulk.stopped = 'space'; saveBulk(); render(); break; }
+        markKept(chunk, result.bytes || 0);
+        saveBulk();
+        render();
+        await sleep(400);
+      }
+    } finally {
+      bulkKey = '';
+      bulkState = null;
+      bulkRunning = false;
+    }
+  }
 
   /* ---- keep the panel in step with the page ---- */
 
@@ -396,7 +577,7 @@
 
   navigator.serviceWorker.register('./sw.js').then(function () {
     boot();
-    refreshStats(true).then(render);
+    refreshStats(true).then(render).then(function () { void runBulk(); });
   }).catch(function () {
     // no worker, no offline: the page stays exactly as it is
   });

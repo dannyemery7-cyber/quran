@@ -147,6 +147,8 @@ async function withRange(cached, request) {
   });
 }
 
+let held = false;
+
 async function keepSurah(data, client) {
   const cache = await caches.open(AUDIO);
   const queue = (data.urls || []).slice();
@@ -154,6 +156,7 @@ async function keepSurah(data, client) {
   let done = 0;
   let bytes = 0;
   let last = 0;
+  let outOfSpace = false;
 
   const report = (force) => {
     const now = Date.now();
@@ -169,6 +172,9 @@ async function keepSurah(data, client) {
 
   const worker = async () => {
     while (queue.length) {
+      // While a surah is playing on the page, the background job stands still.
+      while (held && queue.length) await new Promise((resolve) => setTimeout(resolve, 600));
+      if (!queue.length) break;
       const url = queue.shift();
       try {
         const hit = await cache.match(url);
@@ -181,7 +187,11 @@ async function keepSurah(data, client) {
           bytes += Number(response.headers.get('content-length') || 0);
         }
       } catch (error) {
-        // a file that will not download leaves the surah incomplete; the count shows that
+        // A full device ends the job cleanly; anything else leaves the surah incomplete and the count shows it.
+        if (error && (error.name === 'QuotaExceededError' || /quota/i.test(String(error.message || '')))) {
+          outOfSpace = true;
+          queue.length = 0;
+        }
       }
       done += 1;
       report(false);
@@ -192,7 +202,7 @@ async function keepSurah(data, client) {
   report(true);
   if (client) {
     try {
-      client.postMessage({ type: 'done', id: data.id, key: data.key, done, total, bytes });
+      client.postMessage({ type: 'done', id: data.id, key: data.key, done, total, bytes, outOfSpace });
     } catch (error) {
       // nothing left to tell
     }
@@ -224,6 +234,10 @@ self.addEventListener('message', (event) => {
   const client = event.source;
   if (data.type === 'keep') {
     event.waitUntil(keepSurah(data, client));
+    return;
+  }
+  if (data.type === 'hold') {
+    held = Boolean(data.on);
     return;
   }
   if (data.type === 'stats') {
