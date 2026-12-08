@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>تلاوة القرآن — مصحف وقراءة واستماع</title>
+<meta name="description" content="مصحف كامل للقراءة والاستماع مع التفسير، ومواقيت صلاة محسوبة لدلنجات، البحيرة، وأذكار وعدّادات وأسماء الله الحسنى بمعانيها.">
+<meta name="theme-color" content="#f7f5f0">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="https://dannyemery7-cyber.github.io/quran/">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="icon" href="./icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="manifest" href="./site.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="تلاوة القرآن">
+<meta property="og:locale" content="ar_EG">
+<meta property="og:title" content="تلاوة القرآن">
+<meta property="og:description" content="مصحف كامل للقراءة والاستماع مع التفسير، ومواقيت صلاة محسوبة لدلنجات، البحيرة، وأذكار وعدّادات وأسماء الله الحسنى بمعانيها.">
+<meta property="og:url" content="https://dannyemery7-cyber.github.io/quran/">
+<meta property="og:image" content="https://dannyemery7-cyber.github.io/quran/hero.jpg">
+<meta property="og:image:alt" content="صورة مصحف مفتوح">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="تلاوة القرآن">
+<meta name="twitter:description" content="مصحف كامل للقراءة والاستماع مع التفسير، ومواقيت صلاة، وأذكار وأسماء الله الحسنى.">
+<meta name="twitter:image" content="https://dannyemery7-cyber.github.io/quran/hero.jpg">
+<link rel="stylesheet" href="./main.css">
+<script>
+  // The hosted version of this page receives this object from its viewer. Here the page supplies it:
+  // start at home (or at the screen named in the hash), keep the address bar in step, and answer the
+  // app's local-state calls with the browser's own storage, so the reading position really is kept.
+  (function () {
+    var routes = ['/', '/quran', '/salah', '/dhikr', '/khatma', '/hadith', '/asma'];
+    function fromHash() {
+      var h = (location.hash || '').replace(/^#/, '');
+      return routes.indexOf(h) >= 0 ? h : '/';
+    }
+    window.instinctFile = {
+      initialRoute: fromHash(),
+      route: function (path) {
+        try {
+          var next = (path === '/' || !path) ? '#' : '#' + path;
+          if (location.hash !== next) {
+            history.replaceState(null, '', location.pathname + location.search + next);
+          }
+        } catch (e) {}
+      },
+      request: async function (method, params) {
+        var key = 'adfile:' + (params && params.key);
+        try {
+          if (method === 'local.read') {
+            var stored = localStorage.getItem(key);
+            return stored === null ? { status: 'saved' } : { status: 'saved', value: stored };
+          }
+          if (method === 'local.write') {
+            localStorage.setItem(key, params.value);
+            return { status: 'saved' };
+          }
+          if (method === 'local.remove') {
+            localStorage.removeItem(key);
+            return { status: 'saved' };
+          }
+        } catch (e) {
+          return { status: 'memory' };
+        }
+        return { status: 'memory' };
+      }
+    };
+    window.addEventListener('popstate', function () {
+      window.dispatchEvent(new CustomEvent('instinct-route', { detail: fromHash() }));
+    });
+  })();
+</script>
+</head>
+<body>
+<div id="root"></div>
+<noscript>هذه الصفحة تحتاج تشغيل الجافاسكربت في المتصفح.</noscript>
+<script src="./main.js" defer></script>
+</body>
+</html>
